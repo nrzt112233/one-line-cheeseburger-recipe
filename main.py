@@ -1,58 +1,123 @@
-"""One-line cheeseburger recipe.
+"""One cheeseburger, one line, one file.
 
-Writes one original line (at most 160 characters) to
-/output/entry.txt: a classic McDonald's-style cheeseburger recipe.
-Python 3.13, standard library only, no network, fully deterministic."""
+The whole point of this entry is compression: a complete, cookable
+cheeseburger method squeezed into a single line of at most 160
+characters.  Reading the line left to right is reading the cook in
+order -- bun toasted first so it is ready, a thin smashed patty for
+those lacy crisp edges, cheese melted on the flip, then the pickles,
+onion, ketchup and mustard that make it taste like the classic.
+
+This script's job is deliberately boring:
+
+* hold that one line as a fixed literal, exactly as submitted;
+* refuse to write anything if the line is empty, over the character
+  limit, or somehow contains a line break;
+* otherwise write it, plus one trailing newline, to
+  /output/entry.txt, falling back to a few other folders if /output
+  is not writable;
+* produce identical bytes on every run -- no clock, no randomness,
+  no network access of any kind.
+
+Runtime notes: Python 3.13, standard library only.  Run it with
+``python3 main.py`` and then look at the file it wrote.
+"""
 
 import os
-import stat
 import sys
 
-RECIPE = 'Toast a soft bun; smash 45g beef thin on hot griddle, salt, sear lacy-crisp, flip, melt American cheese; add crinkle pickles, diced onion, ketchup, mustard.'
+# The recipe itself, word for word.  Every clause earns its place:
+# the weight keeps the patty thin, "lacy-crisp" is the texture cue,
+# and the toppings are listed in the order they go on the bun.
+RECIPE_LINE = "Toast a soft bun; smash 45g beef thin on hot griddle, salt, sear lacy-crisp, flip, melt American cheese; add crinkle pickles, diced onion, ketchup, mustard."
 
-MAX_CHARS = 160
+# The competition gate for this one: a single line, and short.
+CHARACTER_LIMIT = 160
+
+# Preferred output folders, best first.  Only the first is where the
+# checker normally looks; the others keep a run useful on a machine
+# where /output happens to be read-only.
+CANDIDATE_FOLDERS = ("/output", "/tmp/output", "./output")
+LAST_RESORT_FILE = "/tmp/entry.txt"
 
 
-def validate(text: str) -> None:
-    """Check the entry meets the competition gate before writing it."""
-    stripped = text.strip()
-    if not stripped:
-        raise ValueError("entry is empty")
-    if not 1 <= len(stripped) <= MAX_CHARS:
+def check_line(candidate):
+    """Return the trimmed line, or raise ValueError with the reason.
+
+    Three separate checks, because each failure means something
+    different: nothing to submit, too long for the gate, or a line
+    break sneaking into what must stay a single line.
+    """
+    trimmed = candidate.strip()
+    if trimmed == "":
+        raise ValueError("the recipe line is empty, there is nothing to submit")
+    if "\n" in trimmed or "\r" in trimmed:
+        raise ValueError("the recipe must stay on one line, but it contains a line break")
+    # Tabs and other control characters would break the one-line
+    # promise just as surely, only less visibly, so reject them too.
+    stray = [ch for ch in trimmed if ord(ch) < 32]
+    if stray:
         raise ValueError(
-            f"entry is {len(stripped)} chars, outside the 1-{MAX_CHARS} range"
+            "the recipe contains %d control character(s); "
+            "a single line means plain printable text only" % len(stray)
         )
-    if "\n" in stripped or "\r" in stripped:
-        raise ValueError("entry must be a single line")
+    if len(trimmed) > CHARACTER_LIMIT:
+        raise ValueError(
+            "the recipe is %d characters after trimming, "
+            "which is over the %d character limit"
+            % (len(trimmed), CHARACTER_LIMIT)
+        )
+    return trimmed
 
 
-def resolve_output_path() -> str:
-    """Pick /output/entry.txt; never chmod a directory we may not own."""
-    for base in ("/output", "/tmp/output", "output"):
-        try:
-            os.makedirs(base, exist_ok=True)
-            probe = os.path.join(base, ".write-probe")
-            with open(probe, "w", encoding="utf-8") as f:
-                f.write("ok")
-            os.remove(probe)
-            return os.path.join(base, "entry.txt")
-        except OSError:
-            continue
-    return "/tmp/entry.txt"
+def folder_accepts_writes(folder):
+    """True when the folder can be created and written into.
 
-
-def main() -> None:
+    Probing with a real throwaway file beats trusting permission
+    bits, which can mislead on restricted mounts.  The folder itself
+    is never chmodded; it may not be ours to change.
+    """
     try:
-        validate(RECIPE)
-    except ValueError as exc:
-        print(f"error: invalid entry: {exc}", file=sys.stderr)
-        raise SystemExit(1)
-    target = resolve_output_path()
-    content = RECIPE.strip() + "\n"
-    with open(target, "w", encoding="utf-8", newline="\n") as f:
-        f.write(content)
-    os.chmod(target, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+        os.makedirs(folder, exist_ok=True)
+        probe_path = os.path.join(folder, ".probe")
+        with open(probe_path, "w", encoding="utf-8") as probe:
+            probe.write("probe\n")
+        os.remove(probe_path)
+    except OSError:
+        return False
+    return True
+
+
+def choose_destination():
+    """First writable entry.txt path from the list, else last resort."""
+    for folder in CANDIDATE_FOLDERS:
+        if folder_accepts_writes(folder):
+            return os.path.join(folder, "entry.txt")
+    return LAST_RESORT_FILE
+
+
+def write_line(destination, trimmed_line):
+    """Write the line plus a trailing newline, readable by everyone.
+
+    Setting 0644 on the file we just created (not on its directory)
+    means the collector can read it no matter who ran the script.
+    """
+    with open(destination, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(trimmed_line + "\n")
+    os.chmod(destination, 0o644)
+    return destination
+
+
+def run():
+    """Validate, write, print where it went; nonzero exit if invalid."""
+    try:
+        trimmed = check_line(RECIPE_LINE)
+    except ValueError as problem:
+        print("cannot write entry: %s" % problem, file=sys.stderr)
+        return 1
+    destination = write_line(choose_destination(), trimmed)
+    print("wrote %d characters to %s" % (len(trimmed), destination))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(run())
